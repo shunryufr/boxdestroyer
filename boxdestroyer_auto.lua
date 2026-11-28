@@ -674,6 +674,10 @@ local function auto_stop(reason)
     if reason then
         windower.add_to_chat(207, '[BoxDestroyer Auto] ' .. reason)
     end
+    -- Stop the whole run, not only the current box. Otherwise the next repeated
+    -- 0x34 menu packet can be mistaken for a new casket and send "Attempt"
+    -- again after the automation has already stopped on the submenu.
+    auto_enabled = false
     auto_box_id = nil
     auto_phase = nil
     auto_guesses = 0
