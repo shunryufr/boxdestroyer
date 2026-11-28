@@ -28,7 +28,7 @@ SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 -- addon information
 
 _addon.name = 'boxdestroyer_auto'
-_addon.version = '0.1.1-experimental'
+_addon.version = '0.1.2-experimental'
 _addon.command = 'boxdestroyer_auto'
 _addon.author = 'Seth VanHeulen (Acacia@Odin)'
 
@@ -665,9 +665,11 @@ end)
 
 
 -- Experimental automatic mode.
--- Uses Windower's documented packet constructors. It remains disabled until
--- explicitly enabled, and stops on success, failure, missing candidates or
--- after six submitted combinations.
+-- Menu sequence:
+-- 1) "Attempt to unlock it" on the first menu.
+-- 2) "Get a hint" once, then a combination on later menus.
+-- After every selection, wait for NPC release (0x052), interact again,
+-- and repeat the two-menu sequence.
 local function auto_stop(reason)
     if reason then
         windower.add_to_chat(207, '[BoxDestroyer Auto] ' .. reason)
@@ -679,9 +681,8 @@ local function auto_stop(reason)
 end
 
 local function auto_send_choice(box_id, option_index, value, menu_data)
-    local mob = windower.ffxi.get_mob_by_id(box_id)
-    if not mob or not menu_data then
-        auto_stop('Impossible de retrouver le coffre ou son menu. Arrêt de sécurité.')
+    if not windower.ffxi.get_mob_by_id(box_id) or not menu_data then
+        auto_stop('Coffre ou données du menu introuvables. Arrêt de sécurité.')
         return false
     end
 
@@ -699,7 +700,7 @@ local function auto_send_choice(box_id, option_index, value, menu_data)
     return true
 end
 
-local function auto_reopen(box_id)
+local function auto_reopen(box_id, next_phase)
     coroutine.schedule(function()
         if not auto_enabled or auto_box_id ~= box_id or auto_phase ~= 'reopen' then
             return
@@ -712,16 +713,24 @@ local function auto_reopen(box_id)
         local packet = packets.new('outgoing', 0x01A, {
             ['Target'] = box_id,
             ['Target Index'] = mob.index,
-            ['Category'] = 0x00, -- NPC interaction
+            ['Category'] = 0x00,
             ['Param'] = 0,
             ['_unknown1'] = 0,
             ['X Offset'] = 0,
             ['Z Offset'] = 0,
             ['Y Offset'] = 0,
         })
-        auto_phase = 'guess_menu'
+        auto_phase = next_phase
         packets.inject(packet)
     end, 0.8)
+end
+
+local function auto_menu_data(original)
+    return {
+        npc_index = original:unpack('H', 41),
+        zone = original:unpack('H', 43),
+        menu_id = original:unpack('H', 45),
+    }
 end
 
 local function auto_incoming_chunk(id, original, modified, injected, blocked)
@@ -732,78 +741,82 @@ local function auto_incoming_chunk(id, original, modified, injected, blocked)
     if id == 0x34 then
         local box_id = original:unpack('I', 5)
         local mob = windower.ffxi.get_mob_by_id(box_id)
-        if not mob or mob.name ~= 'Treasure Casket' then
-            return
-        end
-
-        local menu_data = {
-            npc_index = original:unpack('H', 41),
-            zone = original:unpack('H', 43),
-            menu_id = original:unpack('H', 45),
-        }
+        if not mob or mob.name ~= 'Treasure Casket' then return end
 
         if not auto_box_id then
             auto_box_id = box_id
-            auto_phase = 'hint_menu'
+            auto_phase = 'attempt_menu'
             auto_guesses = 0
         end
-        if auto_box_id ~= box_id then
-            return
-        end
+        if auto_box_id ~= box_id then return end
 
-        if auto_phase == 'hint_menu' then
-            windower.add_to_chat(207, '[BoxDestroyer Auto] Demande du premier indice...')
+        local menu_data = auto_menu_data(original)
+
+        if auto_phase == 'attempt_menu' then
+            windower.add_to_chat(207, '[BoxDestroyer Auto] Choix : Attempt to unlock it...')
             if auto_send_choice(box_id, 0x0102, 0, menu_data) then
-                auto_phase = 'waiting_hint'
+                auto_phase = 'waiting_attempt_release'
             end
-        elseif auto_phase == 'guess_menu' then
+
+        elseif auto_phase == 'submenu_menu' then
             local chances = original:byte(9) or 0
-            local candidates = box[box_id]
-            if chances == 0 or auto_guesses >= AUTO_MAX_GUESSES then
-                auto_stop('Plus d’essais disponibles ou limite de sécurité atteinte.')
+            if chances == 0 then
+                auto_stop('Aucune tentative restante. Arrêt.')
                 return
             end
-            if not candidates or #candidates == 0 then
-                auto_stop('Aucune combinaison candidate. Arrêt sans envoyer de code.')
-                return
-            end
-            local guess = candidates[math.ceil(#candidates / 2)]
-            windower.add_to_chat(207, ('[BoxDestroyer Auto] Essai automatique %d/%d : %02d'):format(auto_guesses + 1, AUTO_MAX_GUESSES, guess))
-            if auto_send_choice(box_id, 0x0101, guess, menu_data) then
-                auto_guesses = auto_guesses + 1
-                auto_phase = 'waiting_guess'
+
+            if auto_guesses == 0 then
+                windower.add_to_chat(207, '[BoxDestroyer Auto] Choix : Get a hint...')
+                if auto_send_choice(box_id, 0x0102, 0, menu_data) then
+                    auto_phase = 'waiting_hint'
+                end
+            else
+                local candidates = box[box_id]
+                if not candidates or #candidates == 0 then
+                    auto_stop('Aucune combinaison candidate. Arrêt sans envoyer de code.')
+                    return
+                end
+                if auto_guesses >= AUTO_MAX_GUESSES then
+                    auto_stop('Limite de sécurité de 6 combinaisons atteinte.')
+                    return
+                end
+                local guess = candidates[math.ceil(#candidates / 2)]
+                windower.add_to_chat(207, ('[BoxDestroyer Auto] Combinaison %d/%d : %02d'):format(auto_guesses + 1, AUTO_MAX_GUESSES, guess))
+                if auto_send_choice(box_id, 0x0101, guess, menu_data) then
+                    auto_guesses = auto_guesses + 1
+                    auto_phase = 'waiting_guess'
+                end
             end
         end
 
     elseif id == 0x2A and auto_box_id then
         local box_id = original:unpack('I', 5)
-        if box_id ~= auto_box_id then
-            return
-        end
+        if box_id ~= auto_box_id then return end
+
         local message_id = original:unpack('H', 27) % 0x8000
         if get_id(zone_id, 'success') == message_id then
             auto_stop('Coffre ouvert !')
             return
         elseif get_id(zone_id, 'failure') == message_id then
-            auto_stop('Le coffre a signalé un échec. Arrêt.')
+            auto_stop('Le jeu a signalé un échec. Arrêt de sécurité.')
             return
         end
 
-        -- La réponse de l'indice/de la combinaison arrive avant la fermeture
-        -- complète du dialogue. Attendre le paquet NPC Release (0x052) évite
-        -- d'envoyer l'interaction suivante pendant que le menu est encore actif.
         if auto_phase == 'waiting_hint' or auto_phase == 'waiting_guess' then
-            auto_phase = 'waiting_release'
+            auto_phase = 'waiting_result_release'
             auto_waiting_release = true
-            windower.add_to_chat(207, '[BoxDestroyer Auto] Réponse reçue, attente de la fermeture du dialogue...')
+            windower.add_to_chat(207, '[BoxDestroyer Auto] Réponse reçue, attente de fermeture du dialogue...')
         end
 
-    elseif id == 0x052 and auto_box_id and auto_phase == 'waiting_release' and auto_waiting_release then
-        local box_id = auto_box_id
-        auto_waiting_release = false
-        auto_phase = 'reopen'
-        windower.add_to_chat(207, '[BoxDestroyer Auto] Dialogue fermé, réouverture automatique du coffre...')
-        auto_reopen(box_id)
+    elseif id == 0x052 and auto_box_id then
+        if auto_phase == 'waiting_attempt_release' then
+            auto_phase = 'reopen'
+            auto_reopen(auto_box_id, 'submenu_menu')
+        elseif auto_phase == 'waiting_result_release' and auto_waiting_release then
+            auto_waiting_release = false
+            auto_phase = 'reopen'
+            auto_reopen(auto_box_id, 'attempt_menu')
+        end
     end
 end
 
