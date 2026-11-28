@@ -28,7 +28,7 @@ SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 -- addon information
 
 _addon.name = 'boxdestroyer_auto'
-_addon.version = '0.1.0-experimental'
+_addon.version = '0.1.1-experimental'
 _addon.command = 'boxdestroyer_auto'
 _addon.author = 'Seth VanHeulen (Acacia@Odin)'
 
@@ -44,6 +44,7 @@ local auto_enabled = false
 local auto_box_id = nil
 local auto_phase = nil
 local auto_guesses = 0
+local auto_waiting_release = false
 local AUTO_MAX_GUESSES = 6
 
 -- Optional Windower text window. The solver still works if this library is unavailable.
@@ -629,12 +630,14 @@ windower.register_event('addon command', function(command, ...)
             auto_box_id = nil
             auto_phase = nil
             auto_guesses = 0
+            auto_waiting_release = false
             windower.add_to_chat(207, '[BoxDestroyer Auto] Automatisation activée. Clique une seule fois sur un coffre marron.')
         elseif mode == 'off' then
             auto_enabled = false
             auto_box_id = nil
             auto_phase = nil
             auto_guesses = 0
+            auto_waiting_release = false
             windower.add_to_chat(207, '[BoxDestroyer Auto] Automatisation désactivée.')
         else
             windower.add_to_chat(207, ('[BoxDestroyer Auto] %s | phase: %s | essais: %d'):format(auto_enabled and 'activée' or 'désactivée', tostring(auto_phase or 'en attente'), auto_guesses))
@@ -672,6 +675,7 @@ local function auto_stop(reason)
     auto_box_id = nil
     auto_phase = nil
     auto_guesses = 0
+    auto_waiting_release = false
 end
 
 local function auto_send_choice(box_id, option_index, value, menu_data)
@@ -785,10 +789,21 @@ local function auto_incoming_chunk(id, original, modified, injected, blocked)
             return
         end
 
+        -- La réponse de l'indice/de la combinaison arrive avant la fermeture
+        -- complète du dialogue. Attendre le paquet NPC Release (0x052) évite
+        -- d'envoyer l'interaction suivante pendant que le menu est encore actif.
         if auto_phase == 'waiting_hint' or auto_phase == 'waiting_guess' then
-            auto_phase = 'reopen'
-            auto_reopen(box_id)
+            auto_phase = 'waiting_release'
+            auto_waiting_release = true
+            windower.add_to_chat(207, '[BoxDestroyer Auto] Réponse reçue, attente de la fermeture du dialogue...')
         end
+
+    elseif id == 0x052 and auto_box_id and auto_phase == 'waiting_release' and auto_waiting_release then
+        local box_id = auto_box_id
+        auto_waiting_release = false
+        auto_phase = 'reopen'
+        windower.add_to_chat(207, '[BoxDestroyer Auto] Dialogue fermé, réouverture automatique du coffre...')
+        auto_reopen(box_id)
     end
 end
 
