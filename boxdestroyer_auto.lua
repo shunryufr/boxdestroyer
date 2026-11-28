@@ -28,7 +28,7 @@ SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 -- addon information
 
 _addon.name = 'boxdestroyer_auto'
-_addon.version = '0.1.2-experimental'
+_addon.version = '0.1.3-experimental'
 _addon.command = 'boxdestroyer_auto'
 _addon.author = 'Seth VanHeulen (Acacia@Odin)'
 
@@ -686,17 +686,25 @@ local function auto_send_choice(box_id, option_index, value, menu_data)
         return false
     end
 
-    local packet = packets.new('outgoing', 0x05B, {
-        ['Target'] = box_id,
-        ['Option Index'] = option_index,
-        ['_unknown1'] = value or 0,
-        ['Target Index'] = menu_data.npc_index,
-        ['Automated Message'] = false,
-        ['_unknown2'] = 0,
-        ['Zone'] = menu_data.zone,
-        ['Menu ID'] = menu_data.menu_id,
-    })
-    packets.inject(packet)
+    -- The server sends the menu before the client has finished displaying it.
+    -- Sending 0x05B from inside the incoming callback can be too early, so defer it.
+    coroutine.schedule(function()
+        if not auto_enabled or auto_box_id ~= box_id then
+            return
+        end
+        local packet = packets.new('outgoing', 0x05B, {
+            ['Target'] = box_id,
+            ['Option Index'] = option_index,
+            ['_unknown1'] = value or 0,
+            ['Target Index'] = menu_data.npc_index,
+            ['Automated Message'] = false,
+            ['_unknown2'] = 0,
+            ['Zone'] = menu_data.zone,
+            ['Menu ID'] = menu_data.menu_id,
+        })
+        windower.add_to_chat(207, ('[BoxDestroyer Auto] Envoi du choix 0x%04X au coffre %s.'):format(option_index, tostring(box_id)))
+        packets.inject(packet)
+    end, 0.6)
     return true
 end
 
