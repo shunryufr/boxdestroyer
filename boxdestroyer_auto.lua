@@ -28,7 +28,7 @@ SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 -- addon information
 
 _addon.name = 'boxdestroyer_auto'
-_addon.version = '0.1.3-experimental'
+_addon.version = '0.1.4-experimental'
 _addon.command = 'boxdestroyer_auto'
 _addon.author = 'Seth VanHeulen (Acacia@Odin)'
 
@@ -762,7 +762,7 @@ local function auto_incoming_chunk(id, original, modified, injected, blocked)
 
         if auto_phase == 'attempt_menu' then
             windower.add_to_chat(207, '[BoxDestroyer Auto] Choix : Attempt to unlock it...')
-            if auto_send_choice(box_id, 0x0102, 0, menu_data) then
+            if auto_send_choice(box_id, 0x0000, 0x4000, menu_data) then
                 auto_phase = 'waiting_attempt_release'
             end
 
@@ -774,10 +774,10 @@ local function auto_incoming_chunk(id, original, modified, injected, blocked)
             end
 
             if auto_guesses == 0 then
-                windower.add_to_chat(207, '[BoxDestroyer Auto] Choix : Get a hint...')
-                if auto_send_choice(box_id, 0x0102, 0, menu_data) then
-                    auto_phase = 'waiting_hint'
-                end
+                -- Ne pas deviner ce choix : le paquet exact de « Get a hint »
+                -- doit d'abord être capturé après une sélection manuelle réussie.
+                auto_stop('Paquet exact de « Get a hint » non identifié. Arrêt sans envoyer de mauvais choix ; capture nécessaire.')
+                return
             else
                 local candidates = box[box_id]
                 if not candidates or #candidates == 0 then
