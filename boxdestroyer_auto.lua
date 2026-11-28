@@ -665,11 +665,10 @@ end)
 
 
 -- Experimental automatic mode.
--- Menu sequence:
--- 1) "Attempt to unlock it" on the first menu.
--- 2) "Get a hint" once, then a combination on later menus.
--- After every selection, wait for NPC release (0x052), interact again,
--- and repeat the two-menu sequence.
+-- The first 0x034 menu already exposes the three casket choices:
+-- send "Get a hint" (0x0102) first, then combinations (0x0101).
+-- After every selection, wait for the NPC release (0x052), interact
+-- again, and continue with the next combination.
 local function auto_stop(reason)
     if reason then
         windower.add_to_chat(207, '[BoxDestroyer Auto] ' .. reason)
@@ -779,31 +778,25 @@ local function auto_incoming_chunk(id, original, modified, injected, blocked)
 
         if not auto_box_id then
             auto_box_id = box_id
-            auto_phase = 'attempt_menu'
+            auto_phase = 'submenu_menu'
             auto_guesses = 0
         end
         if auto_box_id ~= box_id then return end
 
         local menu_data = auto_menu_data(original)
+        local chances = original:byte(9) or 0
+        if chances == 0 then
+            auto_stop('Aucune tentative restante. Arrêt.')
+            return
+        end
 
-        if auto_phase == 'attempt_menu' then
-            windower.add_to_chat(207, '[BoxDestroyer Auto] Choix : Attempt to unlock it...')
-            if auto_send_choice(box_id, 0x0000, 0x4000, menu_data) then
-                auto_phase = 'waiting_attempt_release'
-            end
-
-        elseif auto_phase == 'submenu_menu' then
-            local chances = original:byte(9) or 0
-            if chances == 0 then
-                auto_stop('Aucune tentative restante. Arrêt.')
-                return
-            end
-
+        if auto_phase == 'submenu_menu' then
             if auto_guesses == 0 then
-                -- Ne pas deviner ce choix : le paquet exact de « Get a hint »
-                -- doit d'abord être capturé après une sélection manuelle réussie.
-                auto_stop('Paquet exact de « Get a hint » non identifié. Arrêt sans envoyer de mauvais choix ; capture nécessaire.')
-                return
+                -- Capturé lors d'une sélection manuelle : 0x0102 = Get a hint.
+                windower.add_to_chat(207, '[BoxDestroyer Auto] Première étape : demande d’un indice...')
+                if auto_send_choice(box_id, 0x0102, 0, menu_data) then
+                    auto_phase = 'waiting_hint'
+                end
             else
                 local candidates = box[box_id]
                 if not candidates or #candidates == 0 then
@@ -843,13 +836,10 @@ local function auto_incoming_chunk(id, original, modified, injected, blocked)
         end
 
     elseif id == 0x052 and auto_box_id then
-        if auto_phase == 'waiting_attempt_release' then
-            auto_phase = 'reopen'
-            auto_reopen(auto_box_id, 'submenu_menu')
-        elseif auto_phase == 'waiting_result_release' and auto_waiting_release then
+        if auto_phase == 'waiting_result_release' and auto_waiting_release then
             auto_waiting_release = false
             auto_phase = 'reopen'
-            auto_reopen(auto_box_id, 'attempt_menu')
+            auto_reopen(auto_box_id, 'submenu_menu')
         end
     end
 end
