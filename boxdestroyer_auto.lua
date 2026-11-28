@@ -28,7 +28,7 @@ SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 -- addon information
 
 _addon.name = 'boxdestroyer_auto'
-_addon.version = '0.1.4-experimental'
+_addon.version = '0.1.5-experimental'
 _addon.command = 'boxdestroyer_auto'
 _addon.author = 'Seth VanHeulen (Acacia@Odin)'
 
@@ -680,6 +680,25 @@ local function auto_stop(reason)
     auto_waiting_release = false
 end
 
+-- packets.new() initializes _sequence to zero. Reuse the current client sequence
+-- from the latest normal 0x015 packet; manual casket choices use this same sequence.
+local function auto_set_sequence(packet)
+    local ok, raw = pcall(windower.packets.last_outgoing, 0x015)
+    if not ok or type(raw) ~= 'string' then
+        auto_stop('Impossible de récupérer la séquence réseau actuelle. Arrêt de sécurité.')
+        return false
+    end
+
+    local parsed_ok, last_packet = pcall(packets.parse, 'outgoing', raw)
+    if not parsed_ok or not last_packet or type(last_packet._sequence) ~= 'number' then
+        auto_stop('Impossible de lire la séquence du dernier paquet client. Arrêt de sécurité.')
+        return false
+    end
+
+    packet._sequence = last_packet._sequence
+    return true
+end
+
 local function auto_send_choice(box_id, option_index, value, menu_data)
     if not windower.ffxi.get_mob_by_id(box_id) or not menu_data then
         auto_stop('Coffre ou données du menu introuvables. Arrêt de sécurité.')
@@ -702,7 +721,8 @@ local function auto_send_choice(box_id, option_index, value, menu_data)
             ['Zone'] = menu_data.zone,
             ['Menu ID'] = menu_data.menu_id,
         })
-        windower.add_to_chat(207, ('[BoxDestroyer Auto] Envoi du choix 0x%04X au coffre %s.'):format(option_index, tostring(box_id)))
+        if not auto_set_sequence(packet) then return end
+        windower.add_to_chat(207, ('[BoxDestroyer Auto] Envoi du choix 0x%04X au coffre %s (séquence %04X).'):format(option_index, tostring(box_id), packet._sequence))
         packets.inject(packet)
     end, 0.6)
     return true
@@ -728,6 +748,8 @@ local function auto_reopen(box_id, next_phase)
             ['Z Offset'] = 0,
             ['Y Offset'] = 0,
         })
+        if not auto_set_sequence(packet) then return end
+        windower.add_to_chat(207, ('[BoxDestroyer Auto] Réinteraction avec le coffre (séquence %04X).'):format(packet._sequence))
         auto_phase = next_phase
         packets.inject(packet)
     end, 0.8)
