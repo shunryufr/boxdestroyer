@@ -854,15 +854,20 @@ local function auto_incoming_chunk(id, original, modified, injected, blocked)
                 auto_phase = 'waiting_attempt_release'
             end
         elseif auto_phase == 'hint_menu' then
-            windower.add_to_chat(207, '[BoxDestroyer Auto] Demande du premier indice...')
+            if auto_guesses >= AUTO_MAX_GUESSES then
+                auto_stop('Limite de 6 essais atteinte.')
+                return
+            end
+            windower.add_to_chat(207, ('[BoxDestroyer Auto] Demande de l’indice (essai %d/%d)...'):format(auto_guesses + 1, AUTO_MAX_GUESSES))
             if auto_send_choice(box_id, 0x0102, 0, menu_data) then
+                auto_guesses = auto_guesses + 1
                 auto_phase = 'waiting_hint'
             end
         elseif auto_phase == 'guess_menu' then
             local chances = original:byte(9) or 0
             local candidates = box[box_id]
             if chances == 0 or auto_guesses >= AUTO_MAX_GUESSES then
-                auto_stop('Plus d’essais disponibles ou limite de sécurité atteinte.')
+                auto_stop('Plus d’essais disponibles ou limite de 6 essais atteinte (indice compris).')
                 return
             end
             if not candidates or #candidates == 0 then
@@ -870,7 +875,7 @@ local function auto_incoming_chunk(id, original, modified, injected, blocked)
                 return
             end
             local guess = candidates[math.ceil(#candidates / 2)]
-            windower.add_to_chat(207, ('[BoxDestroyer Auto] Essai automatique %d/%d : %02d'):format(auto_guesses + 1, AUTO_MAX_GUESSES, guess))
+            windower.add_to_chat(207, ('[BoxDestroyer Auto] Essai %d/%d : code %02d'):format(auto_guesses + 1, AUTO_MAX_GUESSES, guess))
             if auto_send_choice(box_id, 0x0101, guess, menu_data) then
                 auto_guesses = auto_guesses + 1
                 auto_phase = 'waiting_guess'
