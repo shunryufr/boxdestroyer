@@ -799,7 +799,7 @@ local function auto_incoming_chunk(id, original, modified, injected, blocked)
     if id == 0x34 then
         local box_id = original:unpack('I', 5)
         local mob = windower.ffxi.get_mob_by_id(box_id)
-        if not mob or mob.name ~= 'Treasure Casket' then
+        if not is_treasure_casket(mob) then
             return
         end
 
