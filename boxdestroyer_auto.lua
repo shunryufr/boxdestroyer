@@ -28,7 +28,7 @@ SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 -- addon information
 
 _addon.name = 'boxdestroyer_auto'
-_addon.version = '0.1.1-experimental'
+_addon.version = '0.1.2-experimental'
 _addon.command = 'boxdestroyer_auto'
 _addon.author = 'Seth VanHeulen (Acacia@Odin)'
 
