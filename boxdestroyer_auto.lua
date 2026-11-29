@@ -28,7 +28,7 @@ SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 -- addon information
 
 _addon.name = 'boxdestroyer_auto'
-_addon.version = '0.1.2-experimental'
+_addon.version = '0.1.3-experimental'
 _addon.command = 'boxdestroyer_auto'
 _addon.author = 'Seth VanHeulen (Acacia@Odin)'
 
@@ -430,6 +430,13 @@ function get_id(zone_id,str)
     return messages[zone_id] + offsets[str]
 end
 
+-- Treasure Casket names can be exposed with or without a space by the entity API.
+local function is_treasure_casket(mob)
+    if not mob or type(mob.name) ~= 'string' then return false end
+    local normalized = mob.name:lower():gsub('%s+', '')
+    return normalized == 'treasurecasket'
+end
+
 -- event callback functions
 
 function check_incoming_chunk(id, original, modified, injected, blocked)
@@ -553,7 +560,7 @@ function check_incoming_chunk(id, original, modified, injected, blocked)
         elseif id == 0x34 then
             local box_id = original:unpack('I', 5)
             local mob = windower.ffxi.get_mob_by_id(box_id)
-            if mob and mob.name == 'Treasure Casket' then
+            if is_treasure_casket(mob) then
                 local chances = original:byte(9)
                 if box[box_id] == nil then
                     box[box_id] = table.copy(default)
@@ -580,7 +587,7 @@ function watch_for_keys(id, original, modified, injected, blocked)
     if blocked then
     elseif (id == 0x036 or id == 0x037) and
         windower.ffxi.get_mob_by_id(modified:unpack('I',0x05)) and
-        windower.ffxi.get_mob_by_id(modified:unpack('I',0x05)).name == 'Treasure Casket' and
+        is_treasure_casket(windower.ffxi.get_mob_by_id(modified:unpack('I',0x05))) and
         (windower.ffxi.get_player().main_job == 'THF' or windower.ffxi.get_player().sub_job == 'THF') then
         
         local box_id = modified:unpack('I',0x05)
@@ -712,7 +719,7 @@ local function auto_reopen(box_id)
             return
         end
         local mob = windower.ffxi.get_mob_by_id(box_id)
-        if not mob or mob.name ~= 'Treasure Casket' then
+        if not is_treasure_casket(mob) then
             auto_stop('Le coffre n’est plus disponible. Arrêt.')
             return
         end
@@ -741,7 +748,7 @@ auto_scan_for_casket = function()
     if player and mobs and player.x and player.y then
         local nearest, nearest_distance = nil, 5.5
         for _, mob in pairs(mobs) do
-            if mob and mob.name == 'Treasure Casket' and mob.id and mob.index
+            if is_treasure_casket(mob) and mob.id and mob.index
                 and mob.index > 0 and mob.x and mob.y then
                 local dx, dy = mob.x - player.x, mob.y - player.y
                 local distance = math.sqrt(dx * dx + dy * dy)
@@ -779,15 +786,8 @@ end
 local function auto_send_attempt(box_id, menu_data)
     if not auto_send_choice(box_id, 0x0000, 0x4000, menu_data) then return false end
 
-    -- Le log BoxDebug montre cette requête juste après Attempt to unlock it.
-    local player = windower.ffxi.get_player()
-    if player and player.index then
-        local update = packets.new('outgoing', 0x016, {
-            ['Target Index'] = player.index,
-            ['_junk1'] = 0x0201,
-        })
-        packets.inject(update)
-    end
+    -- Ne pas injecter de 0x016 ici : c'est une demande de mise à jour
+    -- d'entité, pas une fermeture de dialogue. Le 0x052 serveur pilote la suite.
     return true
 end
 
