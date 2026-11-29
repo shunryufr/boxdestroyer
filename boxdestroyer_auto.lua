@@ -433,8 +433,9 @@ end
 -- Treasure Casket names can be exposed with or without a space by the entity API.
 local function is_treasure_casket(mob)
     if not mob or type(mob.name) ~= 'string' then return false end
-    local normalized = mob.name:lower():gsub('%s+', '')
-    return normalized == 'treasurecasket'
+    local normalized = mob.name:lower():gsub('[^%a]', '')
+    return normalized:find('treasurecasket', 1, true) ~= nil
+        or normalized:find('casket', 1, true) ~= nil
 end
 
 -- event callback functions
@@ -643,6 +644,26 @@ windower.register_event('addon command', function(command, ...)
             auto_next_menu = nil
             windower.add_to_chat(207, '[BoxDestroyer Auto] Automatisation activée. Recherche automatique d’un coffre marron à portée...')
             coroutine.schedule(auto_scan_for_casket, 0.2)
+        elseif mode == 'scan' then
+            local player = windower.ffxi.get_player()
+            local mobs = windower.ffxi.get_mob_array()
+            local found = 0
+            windower.add_to_chat(207, '[BoxDestroyer Auto] Diagnostic de détection :')
+            if player and mobs then
+                for _, mob in pairs(mobs) do
+                    if mob and mob.name and mob.x and mob.y and player.x and player.y then
+                        local dx, dy = mob.x - player.x, mob.y - player.y
+                        local distance = math.sqrt(dx * dx + dy * dy)
+                        if distance <= 50 then
+                            found = found + 1
+                            windower.add_to_chat(207, ('[BoxDestroyer Auto] %s | ID %s | index %s | %.1f yalms%s'):format(
+                                tostring(mob.name), tostring(mob.id), tostring(mob.index), distance,
+                                is_treasure_casket(mob) and ' | NOM COFFRE RECONNU' or ''))
+                        end
+                    end
+                end
+            end
+            windower.add_to_chat(207, ('[BoxDestroyer Auto] %d entité(s) dans les 50 yalms.'):format(found))
         elseif mode == 'off' then
             auto_enabled = false
             auto_box_id = nil
