@@ -28,8 +28,8 @@ SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 -- addon information
 
 _addon.name = 'boxdestroyer_auto'
-_addon.version = '0.1.3-experimental'
-_addon.command = 'bda'
+_addon.version = '0.1.4-experimental'
+_addon.commands = {'bda', 'boxdestroyer', 'boxdestroyer_auto'}
 _addon.author = 'Seth VanHeulen (Acacia@Odin)'
 
 -- modules
@@ -39,7 +39,7 @@ require('tables')
 require('chat')
 local packets = require('packets')
 
--- Automation is opt-in. Enable with //boxdestroyer_auto auto on.
+-- Automation is opt-in. Enable with //bda auto on (or //boxdestroyer auto on).
 local auto_enabled = false
 local auto_box_id = nil
 local auto_phase = nil
@@ -380,8 +380,9 @@ local function reset_solver(id, reset_all)
 end
 
 local function show_help()
-    windower.add_to_chat(207, '[BoxDestroyer] Commandes : //boxdestroyer help | show | hide | toggle | status | list | reset')
-    windower.add_to_chat(207, '[BoxDestroyer] //boxdestroyer reset all : réinitialise tous les coffres suivis.')
+    windower.add_to_chat(207, '[BoxDestroyer] Commandes : //bda help | show | hide | toggle | status | list | reset | scan')
+    windower.add_to_chat(207, '[BoxDestroyer] Alias aussi disponibles : //boxdestroyer et //boxdestroyer_auto.')
+    windower.add_to_chat(207, '[BoxDestroyer] //bda reset all : réinitialise tous les coffres suivis.')
     windower.add_to_chat(207, '[BoxDestroyer] Le solveur recommande les essais ; il ne saisit jamais de combinaison à ta place.')
 end
 
