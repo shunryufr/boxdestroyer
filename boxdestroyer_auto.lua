@@ -29,7 +29,7 @@ SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 _addon.name = 'boxdestroyer_auto'
 _addon.version = '0.1.3-experimental'
-_addon.command = 'boxdestroyer_auto'
+_addon.command = 'bda'
 _addon.author = 'Seth VanHeulen (Acacia@Odin)'
 
 -- modules
