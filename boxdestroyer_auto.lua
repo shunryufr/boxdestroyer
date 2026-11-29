@@ -45,6 +45,8 @@ local auto_box_id = nil
 local auto_phase = nil
 local auto_guesses = 0
 local auto_waiting_release = false
+local auto_next_menu = nil
+local auto_scan_for_casket
 local AUTO_MAX_GUESSES = 6
 
 -- Optional Windower text window. The solver still works if this library is unavailable.
@@ -631,13 +633,16 @@ windower.register_event('addon command', function(command, ...)
             auto_phase = nil
             auto_guesses = 0
             auto_waiting_release = false
-            windower.add_to_chat(207, '[BoxDestroyer Auto] Automatisation activée. Clique une seule fois sur un coffre marron.')
+            auto_next_menu = nil
+            windower.add_to_chat(207, '[BoxDestroyer Auto] Automatisation activée. Recherche automatique d’un coffre marron à portée...')
+            coroutine.schedule(auto_scan_for_casket, 0.2)
         elseif mode == 'off' then
             auto_enabled = false
             auto_box_id = nil
             auto_phase = nil
             auto_guesses = 0
             auto_waiting_release = false
+            auto_next_menu = nil
             windower.add_to_chat(207, '[BoxDestroyer Auto] Automatisation désactivée.')
         else
             windower.add_to_chat(207, ('[BoxDestroyer Auto] %s | phase: %s | essais: %d'):format(auto_enabled and 'activée' or 'désactivée', tostring(auto_phase or 'en attente'), auto_guesses))
@@ -672,10 +677,12 @@ local function auto_stop(reason)
     if reason then
         windower.add_to_chat(207, '[BoxDestroyer Auto] ' .. reason)
     end
+    auto_enabled = false
     auto_box_id = nil
     auto_phase = nil
     auto_guesses = 0
     auto_waiting_release = false
+    auto_next_menu = nil
 end
 
 local function auto_send_choice(box_id, option_index, value, menu_data)
@@ -712,16 +719,75 @@ local function auto_reopen(box_id)
         local packet = packets.new('outgoing', 0x01A, {
             ['Target'] = box_id,
             ['Target Index'] = mob.index,
-            ['Category'] = 0x00, -- NPC interaction
+            ['Category'] = 0x00,
             ['Param'] = 0,
             ['_unknown1'] = 0,
             ['X Offset'] = 0,
             ['Z Offset'] = 0,
             ['Y Offset'] = 0,
         })
-        auto_phase = 'guess_menu'
+        auto_phase = auto_next_menu or 'guess_menu'
+        auto_next_menu = nil
         packets.inject(packet)
     end, 0.8)
+end
+
+-- Repère automatiquement un coffre marron visible à portée.
+auto_scan_for_casket = function()
+    if not auto_enabled or auto_box_id then return end
+
+    local player = windower.ffxi.get_player()
+    local mobs = windower.ffxi.get_mob_array()
+    if player and mobs and player.x and player.y then
+        local nearest, nearest_distance = nil, 5.5
+        for _, mob in pairs(mobs) do
+            if mob and mob.name == 'Treasure Casket' and mob.id and mob.index
+                and mob.index > 0 and mob.x and mob.y then
+                local dx, dy = mob.x - player.x, mob.y - player.y
+                local distance = math.sqrt(dx * dx + dy * dy)
+                if distance <= nearest_distance then
+                    nearest, nearest_distance = mob, distance
+                end
+            end
+        end
+
+        if nearest then
+            auto_box_id = nearest.id
+            auto_phase = 'initial_wait_menu'
+            auto_guesses = 0
+            auto_waiting_release = false
+            windower.add_to_chat(207, ('[BoxDestroyer Auto] Coffre détecté à %.1f yalms. Clic initial injecté.'):format(nearest_distance))
+            local packet = packets.new('outgoing', 0x01A, {
+                ['Target'] = nearest.id,
+                ['Target Index'] = nearest.index,
+                ['Category'] = 0x00,
+                ['Param'] = 0,
+                ['_unknown1'] = 0,
+                ['X Offset'] = 0,
+                ['Z Offset'] = 0,
+                ['Y Offset'] = 0,
+            })
+            packets.inject(packet)
+        end
+    end
+
+    if auto_enabled and not auto_box_id then
+        coroutine.schedule(auto_scan_for_casket, 0.5)
+    end
+end
+
+local function auto_send_attempt(box_id, menu_data)
+    if not auto_send_choice(box_id, 0x0000, 0x4000, menu_data) then return false end
+
+    -- Le log BoxDebug montre cette requête juste après Attempt to unlock it.
+    local player = windower.ffxi.get_player()
+    if player and player.index then
+        local update = packets.new('outgoing', 0x016, {
+            ['Target Index'] = player.index,
+        })
+        packets.inject(update)
+    end
+    return true
 end
 
 local function auto_incoming_chunk(id, original, modified, injected, blocked)
@@ -744,14 +810,20 @@ local function auto_incoming_chunk(id, original, modified, injected, blocked)
 
         if not auto_box_id then
             auto_box_id = box_id
-            auto_phase = 'hint_menu'
+            auto_phase = 'attempt_menu'
             auto_guesses = 0
         end
-        if auto_box_id ~= box_id then
-            return
+        if auto_box_id ~= box_id then return end
+        if auto_phase == 'initial_wait_menu' then
+            auto_phase = 'attempt_menu'
         end
 
-        if auto_phase == 'hint_menu' then
+        if auto_phase == 'attempt_menu' then
+            windower.add_to_chat(207, '[BoxDestroyer Auto] Envoi de Attempt to unlock it...')
+            if auto_send_attempt(box_id, menu_data) then
+                auto_phase = 'waiting_attempt_release'
+            end
+        elseif auto_phase == 'hint_menu' then
             windower.add_to_chat(207, '[BoxDestroyer Auto] Demande du premier indice...')
             if auto_send_choice(box_id, 0x0102, 0, menu_data) then
                 auto_phase = 'waiting_hint'
@@ -798,12 +870,20 @@ local function auto_incoming_chunk(id, original, modified, injected, blocked)
             windower.add_to_chat(207, '[BoxDestroyer Auto] Réponse reçue, attente de la fermeture du dialogue...')
         end
 
-    elseif id == 0x052 and auto_box_id and auto_phase == 'waiting_release' and auto_waiting_release then
+    elseif id == 0x052 and auto_box_id then
         local box_id = auto_box_id
-        auto_waiting_release = false
-        auto_phase = 'reopen'
-        windower.add_to_chat(207, '[BoxDestroyer Auto] Dialogue fermé, réouverture automatique du coffre...')
-        auto_reopen(box_id)
+        if auto_phase == 'waiting_attempt_release' then
+            auto_next_menu = 'hint_menu'
+            auto_phase = 'reopen'
+            windower.add_to_chat(207, '[BoxDestroyer Auto] Attempt validé, réouverture pour demander le premier indice...')
+            auto_reopen(box_id)
+        elseif auto_phase == 'waiting_release' and auto_waiting_release then
+            auto_waiting_release = false
+            auto_next_menu = 'guess_menu'
+            auto_phase = 'reopen'
+            windower.add_to_chat(207, '[BoxDestroyer Auto] Dialogue fermé, réouverture automatique du coffre...')
+            auto_reopen(box_id)
+        end
     end
 end
 
