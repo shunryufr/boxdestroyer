@@ -30,6 +30,7 @@ SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 _addon.name = 'boxdestroyer_auto'
 _addon.version = '0.1.5-experimental'
 _addon.command = 'boxdestroyer_auto'
+_addon.commands = {'boxdestroyer_auto', 'bda'}
 _addon.author = 'Seth VanHeulen (Acacia@Odin)'
 
 -- modules
@@ -39,13 +40,31 @@ require('tables')
 require('chat')
 local packets = require('packets')
 
--- Automation is opt-in. Enable with //boxdestroyer_auto auto on.
+-- Automation is opt-in. Enable with //bda_auto auto on.
 local auto_enabled = false
 local auto_box_id = nil
 local auto_phase = nil
 local auto_guesses = 0
-local auto_waiting_release = false
+local auto_hint_done = false
+local auto_result_seen = false
+local auto_release_seen = false
+local auto_token = 0
+local auto_last_chances = nil
+local auto_choice_sent = false
+local auto_reopen_scheduled = false
+local auto_msg_seen = false
+local auto_reset -- défini plus bas
+local auto_debug = false
+local auto_block = true -- bloque le menu 0x034 du coffre pendant l'automatisation
+local sniff_start -- défini plus bas
+local sniff_phase, sniff_base, sniff_new = nil, {}, {}
 local AUTO_MAX_GUESSES = 6
+
+-- Noms de coffre reconnus (ajout possible en jeu : //bda name <nom exact>)
+local CASKET_NAMES = {['Treasure Casket'] = true}
+local function is_casket(mob)
+    return mob ~= nil and mob.name ~= nil and CASKET_NAMES[mob.name] == true
+end
 
 -- Optional Windower text window. The solver still works if this library is unavailable.
 local ok_texts, texts = pcall(require, 'texts')
@@ -339,10 +358,10 @@ local function update_window(id, chances, recommendation)
         lines[#lines + 1] = ('Combinaisons: %d'):format(#candidates)
         if recommendation then lines[#lines + 1] = 'Conseil: ' .. recommendation end
         lines[#lines + 1] = 'Candidats: ' .. make_candidate_text(id, 12)
-        lines[#lines + 1] = '//boxdestroyer list pour tout afficher'
+        lines[#lines + 1] = '//bda list pour tout afficher'
     else
         lines[#lines + 1] = 'En attente d’un coffre marron...'
-        lines[#lines + 1] = '//boxdestroyer help pour les commandes'
+        lines[#lines + 1] = '//bda help pour les commandes'
     end
     pcall(function() window:text(table.concat(lines, '\n')) end)
     if window_visible then pcall(function() window:show() end) else pcall(function() window:hide() end) end
@@ -378,8 +397,8 @@ local function reset_solver(id, reset_all)
 end
 
 local function show_help()
-    windower.add_to_chat(207, '[BoxDestroyer] Commandes : //boxdestroyer help | show | hide | toggle | status | list | reset')
-    windower.add_to_chat(207, '[BoxDestroyer] //boxdestroyer reset all : réinitialise tous les coffres suivis.')
+    windower.add_to_chat(207, '[BoxDestroyer] Commandes : //bda help | show | hide | toggle | status | list | reset | on | off | name <nom> | debug | block | sniff')
+    windower.add_to_chat(207, '[BoxDestroyer] //bda reset all : réinitialise tous les coffres suivis.')
     windower.add_to_chat(207, '[BoxDestroyer] Le solveur recommande les essais ; il ne saisit jamais de combinaison à ta place.')
 end
 
@@ -387,7 +406,7 @@ end
 
 function display(id, chances)
     if not box[id] or #box[id] == 0 then
-        windower.add_to_chat(207, '[BoxDestroyer] Aucun candidat restant : vérifie les indices ou réinitialise avec //boxdestroyer reset.')
+        windower.add_to_chat(207, '[BoxDestroyer] Aucun candidat restant : vérifie les indices ou réinitialise avec //bda reset.')
         update_window(id, chances, 'vérifier les indices')
         return
     end
@@ -551,7 +570,7 @@ function check_incoming_chunk(id, original, modified, injected, blocked)
         elseif id == 0x34 then
             local box_id = original:unpack('I', 5)
             local mob = windower.ffxi.get_mob_by_id(box_id)
-            if mob and mob.name == 'Treasure Casket' then
+            if is_casket(mob) then
                 local chances = original:byte(9)
                 if box[box_id] == nil then
                     box[box_id] = table.copy(default)
@@ -578,7 +597,7 @@ function watch_for_keys(id, original, modified, injected, blocked)
     if blocked then
     elseif (id == 0x036 or id == 0x037) and
         windower.ffxi.get_mob_by_id(modified:unpack('I',0x05)) and
-        windower.ffxi.get_mob_by_id(modified:unpack('I',0x05)).name == 'Treasure Casket' and
+        is_casket(windower.ffxi.get_mob_by_id(modified:unpack('I',0x05))) and
         (windower.ffxi.get_player().main_job == 'THF' or windower.ffxi.get_player().sub_job == 'THF') then
         
         local box_id = modified:unpack('I',0x05)
@@ -623,24 +642,34 @@ windower.register_event('addon command', function(command, ...)
         settings.ShowWindow = window_visible
         pcall(config.save, settings)
         update_window(active_box_id, last_chances, last_recommendation)
-    elseif command == 'auto' then
-        local mode = tostring(args[1] or 'status'):lower()
+    elseif command == 'auto' or command == 'on' or command == 'off' then
+        local mode = (command == 'auto') and tostring(args[1] or 'status'):lower() or command
         if mode == 'on' then
             auto_enabled = true
-            auto_box_id = nil
-            auto_phase = nil
-            auto_guesses = 0
-            auto_waiting_release = false
-            windower.add_to_chat(207, '[BoxDestroyer Auto] Automatisation activée. Clique une seule fois sur un coffre marron.')
+            auto_reset()
+            windower.add_to_chat(207, '[BoxDestroyer Auto] Automatisation activée. Interagis UNE fois avec un coffre (Treasure Casket). Le menu ne s’ouvrira pas : c’est normal.')
         elseif mode == 'off' then
             auto_enabled = false
-            auto_box_id = nil
-            auto_phase = nil
-            auto_guesses = 0
-            auto_waiting_release = false
+            auto_reset()
             windower.add_to_chat(207, '[BoxDestroyer Auto] Automatisation désactivée.')
         else
             windower.add_to_chat(207, ('[BoxDestroyer Auto] %s | phase: %s | essais: %d'):format(auto_enabled and 'activée' or 'désactivée', tostring(auto_phase or 'en attente'), auto_guesses))
+        end
+    elseif command == 'block' then
+        auto_block = not auto_block
+        windower.add_to_chat(207, '[BoxDestroyer Auto] Blocage du menu du coffre : ' .. (auto_block and 'activé (le menu ne s’ouvre plus)' or 'désactivé (le menu s’ouvre)'))
+    elseif command == 'sniff' then
+        sniff_start()
+    elseif command == 'debug' then
+        auto_debug = not auto_debug
+        windower.add_to_chat(207, '[BoxDestroyer Auto] Debug : ' .. (auto_debug and 'activé' or 'désactivé'))
+    elseif command == 'name' then
+        local name = table.concat(args, ' ')
+        if name == '' then
+            windower.add_to_chat(207, '[BoxDestroyer] Usage : //bda name <nom exact du coffre>')
+        else
+            CASKET_NAMES[name] = true
+            windower.add_to_chat(207, '[BoxDestroyer] Nom de coffre ajouté : ' .. name)
         end
     elseif command == 'status' then
         print_status()
@@ -649,7 +678,7 @@ windower.register_event('addon command', function(command, ...)
     elseif command == 'reset' or command == 'clear' then
         if args[1] and tostring(args[1]):lower() == 'all' then reset_solver(nil, true) else reset_solver(active_box_id) end
     else
-        windower.add_to_chat(207, '[BoxDestroyer] Commande inconnue. Utilise //boxdestroyer help.')
+        windower.add_to_chat(207, '[BoxDestroyer] Commande inconnue. Utilise //bda help.')
     end
 end)
 
@@ -665,55 +694,93 @@ end)
 
 
 -- Experimental automatic mode.
--- The first 0x034 menu already exposes the three casket choices:
--- send "Get a hint" (0x0102) first, then combinations (0x0101).
--- After every selection, wait for the NPC release (0x052), interact
--- again, and continue with the next combination.
+-- Observé en jeu (client réel) : 0x034 (menu) -> OUT 0x05B (choix) -> IN 0x02A (message)
+-- -> OUT 0x01A (le joueur ré-interagit) -> IN 0x034 avec une tentative en moins.
+
+auto_reset = function()
+    auto_box_id = nil
+    auto_phase = nil
+    auto_guesses = 0
+    auto_hint_done = false
+    auto_last_chances = nil
+    auto_choice_sent = false
+    auto_reopen_scheduled = false
+    auto_msg_seen = false
+    auto_token = auto_token + 1 -- invalide les watchdogs en cours
+end
+
 local function auto_stop(reason)
     if reason then
         windower.add_to_chat(207, '[BoxDestroyer Auto] ' .. reason)
     end
-    -- Stop the whole run, not only the current box. Otherwise the next repeated
-    -- 0x34 menu packet can be mistaken for a new casket and send "Attempt"
-    -- again after the automation has already stopped on the submenu.
     auto_enabled = false
-    auto_box_id = nil
-    auto_phase = nil
-    auto_guesses = 0
-    auto_waiting_release = false
+    auto_reset()
 end
 
--- packets.new() initializes _sequence to zero. Reuse the current client sequence
--- from the latest normal 0x015 packet; manual casket choices use this same sequence.
+local function auto_arm_watchdog(box_id)
+    auto_token = auto_token + 1
+    local token = auto_token
+    coroutine.schedule(function()
+        if auto_enabled and auto_token == token and auto_box_id == box_id then
+            if not auto_msg_seen then
+                auto_stop('Le jeu n’a pas répondu au choix envoyé (aucun message 0x02A) : le paquet injecté semble refusé. Arrêt.')
+            else
+                auto_stop('Le jeu a répondu mais le menu suivant n’est pas revenu. Arrêt de sécurité.')
+            end
+        end
+    end, 8)
+end
+
+-- Observé : le compteur de séquence du client avance d'environ 2,5 par seconde, même
+-- à l'arrêt, mais le client n'envoie plus de paquets de position pendant un menu.
+-- La dernière séquence vue est donc périmée : on l'estime avec le temps écoulé.
+local last_out_seq = nil
+local last_out_time = nil
+local out_rate = 2.5
+local last_inj_seq = nil
+windower.register_event('outgoing chunk', function(id, original, modified, injected, blocked)
+    if injected or type(original) ~= 'string' or #original < 4 then return end
+    local seq = original:unpack('H', 3)
+    if type(seq) ~= 'number' then return end
+    local now = os.clock()
+    if last_out_seq and last_out_time then
+        local dt = now - last_out_time
+        local ds = (seq - last_out_seq) % 0x10000
+        if dt >= 1.0 and ds > 0 and ds < 1000 then
+            local rate = ds / dt
+            if rate >= 1.5 and rate <= 4 then out_rate = rate end
+        end
+    end
+    last_out_seq, last_out_time = seq, now
+end)
+
 local function auto_set_sequence(packet)
-    local ok, raw = pcall(windower.packets.last_outgoing, 0x015)
-    if not ok or type(raw) ~= 'string' then
-        auto_stop('Impossible de récupérer la séquence réseau actuelle. Arrêt de sécurité.')
+    if type(last_out_seq) ~= 'number' or type(last_out_time) ~= 'number' then
+        auto_stop('Aucun paquet client observé pour estimer la séquence. Arrêt de sécurité.')
         return false
     end
-
-    local parsed_ok, last_packet = pcall(packets.parse, 'outgoing', raw)
-    if not parsed_ok or not last_packet or type(last_packet._sequence) ~= 'number' then
-        auto_stop('Impossible de lire la séquence du dernier paquet client. Arrêt de sécurité.')
-        return false
+    local dt = os.clock() - last_out_time
+    local seq = (last_out_seq + math.floor(dt * out_rate + 0.5) + 1) % 0x10000
+    if last_inj_seq and seq == last_inj_seq then seq = (seq + 1) % 0x10000 end
+    last_inj_seq = seq
+    packet._sequence = seq
+    if auto_debug then
+        windower.add_to_chat(207, ('[BoxDestroyer Debug] séquence estimée %04X (dernier vu %04X il y a %.1f s, rythme %.2f/s)'):format(seq, last_out_seq, dt, out_rate))
     end
-
-    packet._sequence = last_packet._sequence
     return true
 end
 
-local function auto_send_choice(box_id, option_index, value, menu_data)
+local function auto_send_choice(box_id, option_index, value, menu_data, chances)
     if not windower.ffxi.get_mob_by_id(box_id) or not menu_data then
         auto_stop('Coffre ou données du menu introuvables. Arrêt de sécurité.')
         return false
     end
-
-    -- The server sends the menu before the client has finished displaying it.
-    -- Sending 0x05B from inside the incoming callback can be too early, so defer it.
+    auto_choice_sent = false
+    auto_reopen_scheduled = false
+    auto_msg_seen = false
+    auto_last_chances = chances
     coroutine.schedule(function()
-        if not auto_enabled or auto_box_id ~= box_id then
-            return
-        end
+        if not auto_enabled or auto_box_id ~= box_id then return end
         local packet = packets.new('outgoing', 0x05B, {
             ['Target'] = box_id,
             ['Option Index'] = option_index,
@@ -725,19 +792,19 @@ local function auto_send_choice(box_id, option_index, value, menu_data)
             ['Menu ID'] = menu_data.menu_id,
         })
         if not auto_set_sequence(packet) then return end
-        windower.add_to_chat(207, ('[BoxDestroyer Auto] Envoi du choix 0x%04X au coffre %s (séquence %04X).'):format(option_index, tostring(box_id), packet._sequence))
+        windower.add_to_chat(207, ('[BoxDestroyer Auto] Envoi du choix 0x%04X (valeur %s).'):format(option_index, tostring(value or 0)))
         packets.inject(packet)
+        auto_choice_sent = true
     end, 0.6)
     return true
 end
 
-local function auto_reopen(box_id, next_phase)
+local function auto_reopen(box_id)
+    local token = auto_token
     coroutine.schedule(function()
-        if not auto_enabled or auto_box_id ~= box_id or auto_phase ~= 'reopen' then
-            return
-        end
+        if not auto_enabled or auto_box_id ~= box_id or auto_token ~= token then return end
         local mob = windower.ffxi.get_mob_by_id(box_id)
-        if not mob or mob.name ~= 'Treasure Casket' then
+        if not is_casket(mob) then
             auto_stop('Le coffre n’est plus disponible. Arrêt.')
             return
         end
@@ -752,10 +819,9 @@ local function auto_reopen(box_id, next_phase)
             ['Y Offset'] = 0,
         })
         if not auto_set_sequence(packet) then return end
-        windower.add_to_chat(207, ('[BoxDestroyer Auto] Réinteraction avec le coffre (séquence %04X).'):format(packet._sequence))
-        auto_phase = next_phase
+        windower.add_to_chat(207, '[BoxDestroyer Auto] Réinteraction avec le coffre.')
         packets.inject(packet)
-    end, 0.8)
+    end, 1.5)
 end
 
 local function auto_menu_data(original)
@@ -766,6 +832,29 @@ local function auto_menu_data(original)
     }
 end
 
+local function auto_pick_guess(box_id, chances)
+    local candidates = box[box_id]
+    local guess = candidates[math.ceil(#candidates / 2)]
+    if chances == 1 and observed[box_id] and observed[box_id].equal then
+        for _,v in pairs(candidates) do
+            if math.floor(v / 10) == v % 10 then guess = v break end
+        end
+    end
+    return guess
+end
+
+-- Même logique que le conseil affiché par le solveur : indice ou combinaison ?
+local function auto_decide(box_id, chances)
+    local ok, clue_value, guess_value = pcall(calculate_odds, box_id, chances)
+    if not ok then return 'guess' end
+    local remaining = math.floor(#box[box_id] / math.pow(2, chances - 1))
+    if remaining == 0 then remaining = 1 end
+    if clue_value > guess_value and remaining ~= 1 and chances ~= 1 then
+        return 'hint'
+    end
+    return 'guess'
+end
+
 local function auto_incoming_chunk(id, original, modified, injected, blocked)
     if not auto_enabled or blocked or type(original) ~= 'string' then
         return
@@ -774,74 +863,147 @@ local function auto_incoming_chunk(id, original, modified, injected, blocked)
     if id == 0x34 then
         local box_id = original:unpack('I', 5)
         local mob = windower.ffxi.get_mob_by_id(box_id)
-        if not mob or mob.name ~= 'Treasure Casket' then return end
-
-        if not auto_box_id then
-            auto_box_id = box_id
-            auto_phase = 'submenu_menu'
-            auto_guesses = 0
-        end
-        if auto_box_id ~= box_id then return end
-
-        local menu_data = auto_menu_data(original)
-        local chances = original:byte(9) or 0
-        if chances == 0 then
-            auto_stop('Aucune tentative restante. Arrêt.')
+        if not is_casket(mob) then
+            if not auto_box_id then
+                windower.add_to_chat(207, ('[BoxDestroyer Auto] Menu ignoré : "%s" n’est pas un coffre connu. Si c’est bien un coffre, tape //bda name %s'):format(tostring(mob and mob.name or '?'), tostring(mob and mob.name or '<nom>')))
+            end
             return
         end
 
-        if auto_phase == 'submenu_menu' then
-            if auto_guesses == 0 then
-                -- Capturé lors d'une sélection manuelle : 0x0102 = Get a hint.
-                windower.add_to_chat(207, '[BoxDestroyer Auto] Première étape : demande d’un indice...')
-                if auto_send_choice(box_id, 0x0102, 0, menu_data) then
-                    auto_phase = 'waiting_hint'
-                end
+        local chances = original:byte(9) or 0
+
+        if not auto_box_id then
+            auto_box_id = box_id
+            auto_phase = 'ready'
+            auto_guesses = 0
+            windower.add_to_chat(207, ('[BoxDestroyer Auto] Coffre détecté (%s).'):format(tostring(box_id)))
+        end
+        if auto_box_id ~= box_id then return end
+
+        if auto_phase == 'waiting' then
+            if chances < 1 or chances > 6 then
+                auto_stop('Menu final reçu : le coffre est terminé. Arrêt.')
+                return
+            end
+            -- Le nouveau menu n'est valable que si notre choix est parti et a coûté une tentative.
+            if auto_choice_sent and auto_last_chances and chances < auto_last_chances then
+                auto_phase = 'ready'
             else
-                local candidates = box[box_id]
-                if not candidates or #candidates == 0 then
-                    auto_stop('Aucune combinaison candidate. Arrêt sans envoyer de code.')
-                    return
-                end
-                if auto_guesses >= AUTO_MAX_GUESSES then
-                    auto_stop('Limite de sécurité de 6 combinaisons atteinte.')
-                    return
-                end
-                local guess = candidates[math.ceil(#candidates / 2)]
-                windower.add_to_chat(207, ('[BoxDestroyer Auto] Combinaison %d/%d : %02d'):format(auto_guesses + 1, AUTO_MAX_GUESSES, guess))
-                if auto_send_choice(box_id, 0x0101, guess, menu_data) then
-                    auto_guesses = auto_guesses + 1
-                    auto_phase = 'waiting_guess'
-                end
+                return auto_block and true or nil -- menu en double ou trop tôt : on ignore
             end
         end
+        if auto_phase ~= 'ready' then return end
+
+        if chances < 1 or chances > 6 then
+            auto_stop('Aucune tentative restante (ou menu final). Arrêt.')
+            return
+        end
+
+        if box[box_id] == nil then box[box_id] = table.copy(default) end
+        if observed[box_id] == nil then observed[box_id] = table.copy(observed_default) end
+        local candidates = box[box_id]
+        if #candidates == 0 then
+            auto_stop('Aucune combinaison candidate. Arrêt sans envoyer de code.')
+            return
+        end
+
+        local menu_data = auto_menu_data(original)
+        local sent = false
+        if auto_decide(box_id, chances) == 'hint' then
+            windower.add_to_chat(207, ('[BoxDestroyer Auto] Indice (%d essais, %d candidats)...'):format(chances, #candidates))
+            if auto_send_choice(box_id, 0x0102, 0, menu_data, chances) then
+                auto_phase = 'waiting'
+                auto_arm_watchdog(box_id)
+                sent = true
+            end
+        else
+            if auto_guesses >= AUTO_MAX_GUESSES then
+                auto_stop('Limite de sécurité de 6 combinaisons atteinte.')
+                return
+            end
+            local guess = auto_pick_guess(box_id, chances)
+            windower.add_to_chat(207, ('[BoxDestroyer Auto] Combinaison %d/%d : %02d (%d candidats)'):format(auto_guesses + 1, AUTO_MAX_GUESSES, guess, #candidates))
+            if auto_send_choice(box_id, 0x0101, guess, menu_data, chances) then
+                auto_guesses = auto_guesses + 1
+                auto_phase = 'waiting'
+                auto_arm_watchdog(box_id)
+                sent = true
+            end
+        end
+        -- Le client ne doit pas ouvrir son menu : un menu ouvert empêche l'envoi de prendre effet.
+        if sent and auto_block then return true end
 
     elseif id == 0x2A and auto_box_id then
         local box_id = original:unpack('I', 5)
         if box_id ~= auto_box_id then return end
-
         local message_id = original:unpack('H', 27) % 0x8000
         if get_id(zone_id, 'success') == message_id then
             auto_stop('Coffre ouvert !')
-            return
         elseif get_id(zone_id, 'failure') == message_id then
             auto_stop('Le jeu a signalé un échec. Arrêt de sécurité.')
-            return
-        end
-
-        if auto_phase == 'waiting_hint' or auto_phase == 'waiting_guess' then
-            auto_phase = 'waiting_result_release'
-            auto_waiting_release = true
-            windower.add_to_chat(207, '[BoxDestroyer Auto] Réponse reçue, attente de fermeture du dialogue...')
-        end
-
-    elseif id == 0x052 and auto_box_id then
-        if auto_phase == 'waiting_result_release' and auto_waiting_release then
-            auto_waiting_release = false
-            auto_phase = 'reopen'
-            auto_reopen(auto_box_id, 'submenu_menu')
+        else
+            auto_msg_seen = true
+            if auto_phase == 'waiting' and auto_choice_sent and not auto_reopen_scheduled then
+                auto_reopen_scheduled = true
+                auto_reopen(box_id)
+            end
         end
     end
 end
 
+sniff_start = function()
+    sniff_phase = 1
+    sniff_base = {}
+    sniff_new = {}
+    windower.add_to_chat(207, '[BoxDestroyer Sniff] Phase 1 (5 s) : ne touche à rien.')
+    coroutine.schedule(function()
+        sniff_phase = 2
+        windower.add_to_chat(207, '[BoxDestroyer Sniff] Phase 2 (8 s) : clique le coffre MAINTENANT et choisis une option.')
+        coroutine.schedule(function()
+            sniff_phase = nil
+            local list = {}
+            for pid, count in pairs(sniff_new) do list[#list + 1] = ('0x%03X x%d'):format(pid, count) end
+            table.sort(list)
+            windower.add_to_chat(207, '[BoxDestroyer Sniff] Paquets apparus pendant le clic : ' .. (#list > 0 and table.concat(list, ', ') or 'aucun'))
+        end, 8)
+    end, 5)
+end
+
+local function hex_dump(data, n)
+    local t = {}
+    for i = 1, math.min(#data, n or 32) do t[#t + 1] = ('%02X'):format(data:byte(i)) end
+    return table.concat(t, ' ')
+end
+
+-- Compare tes choix manuels (client) avec ceux de l'addon (INJECTE) : //bda debug
+windower.register_event('outgoing chunk', function(id, original, modified, injected, blocked)
+    if auto_debug and type(original) == 'string' and id ~= 0x015 then
+        local detail = (id == 0x05B or id == 0x01A) and hex_dump(original, 24) or ('seq ' .. hex_dump(original:sub(3, 4), 2))
+        windower.add_to_chat(207, ('[BoxDestroyer Debug] t=%.1f OUT 0x%03X %s : %s'):format(os.clock() % 1000, id, injected and 'INJECTE' or 'client', detail))
+    end
+end)
+
+local function debug_incoming_chunk(id, original, modified, injected, blocked)
+    if sniff_phase == 1 then
+        sniff_base[id] = true
+    elseif sniff_phase == 2 and not sniff_base[id] then
+        sniff_new[id] = (sniff_new[id] or 0) + 1
+    end
+    if not auto_debug or type(original) ~= 'string' then return end
+    if id == 0x34 then
+        local box_id = original:unpack('I', 5)
+        local mob = windower.ffxi.get_mob_by_id(box_id)
+        windower.add_to_chat(207, ('[BoxDestroyer Debug] 0x034 cible="%s" id=%s chances=%s | auto=%s phase=%s'):format(
+            tostring(mob and mob.name or '?'), tostring(box_id), tostring(original:byte(9)), tostring(auto_enabled), tostring(auto_phase)))
+        windower.add_to_chat(207, '[BoxDestroyer Debug] IN 0x034 : ' .. hex_dump(original, 48))
+    elseif id == 0x2A or id == 0x52 or id == 0x5B or id == 0x09 or id == 0x27 then
+        if auto_box_id or id == 0x2A then
+            windower.add_to_chat(207, ('[BoxDestroyer Debug] paquet 0x%03X | phase=%s | hint=%s'):format(id, tostring(auto_phase), tostring(auto_hint_done)))
+        end
+    end
+end
+windower.register_event('incoming chunk', debug_incoming_chunk)
+
 windower.register_event('incoming chunk', auto_incoming_chunk)
+
+windower.add_to_chat(207, '[BoxDestroyer Auto] Addon chargé. Tape //bda help')
