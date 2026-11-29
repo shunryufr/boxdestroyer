@@ -784,6 +784,7 @@ local function auto_send_attempt(box_id, menu_data)
     if player and player.index then
         local update = packets.new('outgoing', 0x016, {
             ['Target Index'] = player.index,
+            ['_junk1'] = 0x0201,
         })
         packets.inject(update)
     end
