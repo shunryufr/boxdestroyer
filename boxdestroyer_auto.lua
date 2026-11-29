@@ -28,9 +28,11 @@ SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 -- addon information
 
 _addon.name = 'boxdestroyer_auto'
-_addon.version = '0.1.4-experimental'
+_addon.version = '0.1.5-debug'
 _addon.commands = {'bda', 'boxdestroyer', 'boxdestroyer_auto'}
 _addon.author = 'Seth VanHeulen (Acacia@Odin)'
+
+windower.add_to_chat(207, '[BoxDestroyer] Version 0.1.5-debug chargée.')
 
 -- modules
 
@@ -683,7 +685,12 @@ windower.register_event('addon command', function(command, ...)
     elseif command == 'reset' or command == 'clear' then
         if args[1] and tostring(args[1]):lower() == 'all' then reset_solver(nil, true) else reset_solver(active_box_id) end
     else
-        windower.add_to_chat(207, '[BoxDestroyer] Commande inconnue. Utilise //bda help.')
+        local received = tostring(command)
+        for i, value in ipairs(args) do
+            received = received .. ' | arg' .. i .. '=' .. tostring(value)
+        end
+        windower.add_to_chat(207, '[BoxDestroyer DEBUG] commande reçue : ' .. received)
+        windower.add_to_chat(207, '[BoxDestroyer] Commande inconnue. Utilise help.')
     end
 end)
 
