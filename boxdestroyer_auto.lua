@@ -46,10 +46,11 @@ local auto_enabled = false
 local auto_box_id = nil
 local auto_phase = nil
 local auto_guesses = 0
+local auto_max_attempts = nil
 local auto_waiting_release = false
 local auto_next_menu = nil
 local auto_scan_for_casket
-local AUTO_MAX_GUESSES = 5
+local AUTO_DEFAULT_MAX_ATTEMPTS = 6
 
 -- Optional Windower text window. The solver still works if this library is unavailable.
 local ok_texts, texts = pcall(require, 'texts')
@@ -663,6 +664,7 @@ windower.register_event('addon command', function(command, ...)
             auto_box_id = nil
             auto_phase = nil
             auto_guesses = 0
+            auto_max_attempts = nil
             auto_waiting_release = false
             auto_next_menu = nil
             windower.add_to_chat(207, '[BoxDestroyer Auto] Automatisation activée. Recherche automatique d’un coffre marron à portée...')
@@ -672,6 +674,7 @@ windower.register_event('addon command', function(command, ...)
             auto_box_id = nil
             auto_phase = nil
             auto_guesses = 0
+            auto_max_attempts = nil
             auto_waiting_release = false
             auto_next_menu = nil
             windower.add_to_chat(207, '[BoxDestroyer Auto] Automatisation désactivée.')
@@ -717,6 +720,7 @@ local function auto_stop(reason)
     auto_box_id = nil
     auto_phase = nil
     auto_guesses = 0
+    auto_max_attempts = nil
     auto_waiting_release = false
     auto_next_menu = nil
 end
@@ -854,11 +858,17 @@ local function auto_incoming_chunk(id, original, modified, injected, blocked)
                 auto_phase = 'waiting_attempt_release'
             end
         elseif auto_phase == 'hint_menu' then
-            if auto_guesses >= AUTO_MAX_GUESSES then
-                auto_stop('Limite de 5 essais atteinte.')
+            local chances = original:byte(9) or 0
+            if not auto_max_attempts and (chances == 5 or chances == 6) then
+                auto_max_attempts = chances
+                windower.add_to_chat(207, ('[BoxDestroyer Auto] %d tentatives détectées pour ce coffre.'):format(auto_max_attempts))
+            end
+            auto_max_attempts = auto_max_attempts or AUTO_DEFAULT_MAX_ATTEMPTS
+            if auto_guesses >= auto_max_attempts then
+                auto_stop(('Limite de %d tentatives atteinte.'):format(auto_max_attempts))
                 return
             end
-            windower.add_to_chat(207, ('[BoxDestroyer Auto] Demande de l’indice (essai %d/%d)...'):format(auto_guesses + 1, AUTO_MAX_GUESSES))
+            windower.add_to_chat(207, ('[BoxDestroyer Auto] Demande de l’indice (essai %d/%d)...'):format(auto_guesses + 1, auto_max_attempts))
             if auto_send_choice(box_id, 0x0102, 0, menu_data) then
                 auto_guesses = auto_guesses + 1
                 auto_phase = 'waiting_hint'
@@ -866,8 +876,13 @@ local function auto_incoming_chunk(id, original, modified, injected, blocked)
         elseif auto_phase == 'guess_menu' then
             local chances = original:byte(9) or 0
             local candidates = box[box_id]
-            if chances == 0 or auto_guesses >= AUTO_MAX_GUESSES then
-                auto_stop('Plus d’essais disponibles ou limite de 5 essais atteinte (indice compris).')
+            if not auto_max_attempts and (chances == 5 or chances == 6) then
+                auto_max_attempts = chances
+                windower.add_to_chat(207, ('[BoxDestroyer Auto] %d tentatives détectées pour ce coffre.'):format(auto_max_attempts))
+            end
+            auto_max_attempts = auto_max_attempts or AUTO_DEFAULT_MAX_ATTEMPTS
+            if chances == 0 or auto_guesses >= auto_max_attempts then
+                auto_stop(('Plus d’essais disponibles ou limite de %d tentatives atteinte (indices compris).'):format(auto_max_attempts))
                 return
             end
             if not candidates or #candidates == 0 then
@@ -875,7 +890,7 @@ local function auto_incoming_chunk(id, original, modified, injected, blocked)
                 return
             end
             local guess = candidates[math.ceil(#candidates / 2)]
-            windower.add_to_chat(207, ('[BoxDestroyer Auto] Essai %d/%d : code %02d'):format(auto_guesses + 1, AUTO_MAX_GUESSES, guess))
+            windower.add_to_chat(207, ('[BoxDestroyer Auto] Essai %d/%d : code %02d'):format(auto_guesses + 1, auto_max_attempts, guess))
             if auto_send_choice(box_id, 0x0101, guess, menu_data) then
                 auto_guesses = auto_guesses + 1
                 auto_phase = 'waiting_guess'
